@@ -11,6 +11,10 @@
 (define-constant err-already-claimed (err u106))
 (define-constant err-transfer-failed (err u107))
 
+;; Additional Constants
+(define-constant err-campaign-active (err u108))
+(define-constant err-minimum-contribution (err u109))
+
 ;; Data Maps
 (define-map campaigns
     { campaign-id: uint }
@@ -35,6 +39,20 @@
     { campaign-id: uint }
     { description: (string-utf8 500) }
 )
+
+(define-map campaign-stats
+    { campaign-id: uint }
+    {
+        unique-contributors: uint,
+        avg-contribution: uint,
+        largest-contribution: uint,
+        updates-count: uint,
+    }
+)
+
+;; Data Variables for tracking
+(define-data-var minimum-contribution uint u1000000) ;; 1 STX
+(define-data-var platform-fee-percentage uint u25) ;; 0.25%
 
 ;; Variables
 (define-data-var campaign-nonce uint u0)
@@ -102,6 +120,16 @@
     (map-get? campaign-descriptions { campaign-id: campaign-id })
 )
 
+;; Read-only function to get campaign stats
+(define-read-only (get-campaign-statistics (campaign-id uint))
+    (map-get? campaign-stats { campaign-id: campaign-id })
+)
+
+;; Read-only function to calculate platform fees
+(define-read-only (calculate-platform-fee (amount uint))
+    (/ (* amount (var-get platform-fee-percentage)) u10000)
+)
+
 ;; Public Functions
 (define-public (create-campaign
         (goal uint)
@@ -137,6 +165,9 @@
             (err err-deadline-passed)
         )
         (asserts! (> amount u0) (err err-invalid-amount))
+        (asserts! (>= amount (var-get minimum-contribution))
+            (err err-minimum-contribution)
+        )
         (match (stx-transfer? amount tx-sender (as-contract tx-sender))
             success (begin
                 (map-set campaigns { campaign-id: campaign-id }
@@ -154,6 +185,36 @@
                             })
                         ))
                 ) }
+                )
+                ;; Update campaign statistics
+                (let (
+                        (current-stats (default-to {
+                            unique-contributors: u0,
+                            avg-contribution: u0,
+                            largest-contribution: u0,
+                            updates-count: u0,
+                        }
+                            (map-get? campaign-stats { campaign-id: campaign-id })
+                        ))
+                        (is-new-contributor (is-none (map-get? contributions {
+                            campaign-id: campaign-id,
+                            contributor: tx-sender,
+                        })))
+                    )
+                    (map-set campaign-stats { campaign-id: campaign-id }
+                        (merge current-stats {
+                            unique-contributors: (if is-new-contributor
+                                (+ (get unique-contributors current-stats) u1)
+                                (get unique-contributors current-stats)
+                            ),
+                            largest-contribution: (if (> amount
+                                    (get largest-contribution current-stats)
+                                )
+                                amount
+                                (get largest-contribution current-stats)
+                            ),
+                        })
+                    )
                 )
                 (ok true)
             )
@@ -215,5 +276,24 @@
             )
             error (err err-transfer-failed)
         )
+    )
+)
+
+;; Public function to update minimum contribution
+(define-public (update-minimum-contribution (new-minimum uint))
+    (begin
+        (asserts! (is-owner) (err err-owner-only))
+        (var-set minimum-contribution new-minimum)
+        (ok true)
+    )
+)
+
+;; Public function to update platform fee
+(define-public (update-platform-fee (new-fee uint))
+    (begin
+        (asserts! (is-owner) (err err-owner-only))
+        (asserts! (<= new-fee u1000) (err err-invalid-amount)) ;; Max 10%
+        (var-set platform-fee-percentage new-fee)
+        (ok true)
     )
 )
